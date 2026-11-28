@@ -195,7 +195,7 @@ export function useDerivatives() {
 
     let httpStatus: number | undefined
     try {
-      const response = await fetch('/api/aps/export-derivatives', {
+      const postExport = () => fetch('/api/aps/export-derivatives', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -204,11 +204,23 @@ export function useDerivatives() {
           options: { mergeScope: exportOptions.mergeScope, zip: exportOptions.zip, modelFolders: exportOptions.modelFolders }
         })
       })
+      let response = await postExport()
+      if (response.status === 401) {
+        // Same recovery as api(): a token refresh race must not end the session
+        const session = await checkSession()
+        if (session === 'unknown') {
+          httpStatus = 401
+          throw new Error('Download failed: could not confirm your session, please try again')
+        }
+        if (session === 'valid') {
+          response = await postExport()
+          telemetry.info('export.session_recovered', { http_status: response.status })
+        }
+      }
       httpStatus = response.status
       if (response.status === 401) {
         telemetry.track('export_failed', { ...exportContext, error: 'session expired', http_status: 401 })
-        await $fetch('/api/auth/logout')
-        navigateTo('/', { external: true })
+        endSession()
         return
       }
       if (!response.ok) {

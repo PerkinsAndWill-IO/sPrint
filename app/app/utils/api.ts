@@ -59,11 +59,14 @@ function done() {
   waiters.forEach(resolve => resolve())
 }
 
-type SessionState = 'valid' | 'expired' | 'unknown'
+export type SessionState = 'valid' | 'expired' | 'unknown'
 let sessionCheck: Promise<SessionState> | undefined
 
-/** One /api/auth/check shared by every request that got a 401 meanwhile. */
-function checkSession(): Promise<SessionState> {
+/**
+ * One /api/auth/check shared by every request that got a 401 meanwhile.
+ * For calls made outside `api` (the export download); `api` uses it itself.
+ */
+export function checkSession(): Promise<SessionState> {
   sessionCheck ??= settled()
     .then(() => fetchLogged<{ authenticated: boolean }>('/api/auth/check'))
     .then(({ authenticated }): SessionState => authenticated ? 'valid' : 'expired', (): SessionState => 'unknown')
@@ -75,7 +78,8 @@ function checkSession(): Promise<SessionState> {
 
 let endingSession = false
 
-function endSession() {
+/** Logs out and returns to the landing page, once. */
+export function endSession() {
   if (endingSession) return
   endingSession = true
   $fetch('/api/auth/logout').finally(() => {
