@@ -8,8 +8,7 @@ interface ApsUserProfile {
 }
 
 export default eventHandler(async (event) => {
-  const token = await getApsAccessToken(event)
-  const profile = await apsFetch<ApsUserProfile>(token, '/userprofile/v1/users/@me', undefined, useRequestTelemetry(event))
+  const profile = await apsFetch<ApsUserProfile>(event, '/userprofile/v1/users/@me', undefined, useRequestTelemetry(event))
 
   return {
     // Autodesk user id: the analytics identity (no email or name is sent)

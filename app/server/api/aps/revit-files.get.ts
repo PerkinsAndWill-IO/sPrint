@@ -17,6 +17,9 @@ export default eventHandler(async (event) => {
   const folderId = query.folderId ? validateApsId(query.folderId as string) : undefined
 
   const log = useRequestTelemetry(event, { hub_id: hubId, project_id: projectId, folder_id: folderId, external: Boolean(folderId) })
+  // Read (and if needed refresh) the token before the stream starts: once
+  // headers are sent, new cookies cannot reach the browser, so calls in the
+  // stream use this token and an APS 401 becomes an error event
   const token = await getApsAccessToken(event)
   const started = Date.now()
 
