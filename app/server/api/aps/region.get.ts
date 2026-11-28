@@ -18,8 +18,7 @@ export default eventHandler(async (event) => {
   const projectId = query.projectId ? validateApsId(query.projectId as string) : undefined
 
   const log = useRequestTelemetry(event, { hub_id: hubId, project_id: projectId })
-  const token = await getApsAccessToken(event)
 
-  if (hubId) return await resolveHubRegion(token, hubId, log)
-  return await resolveProjectRegion(token, projectId!, normalizeApsRegion(query.regionHint), log)
+  if (hubId) return await resolveHubRegion(event, hubId, log)
+  return await resolveProjectRegion(event, projectId!, normalizeApsRegion(query.regionHint), log)
 })

@@ -5,12 +5,39 @@ import { getServerTelemetry, markLogged, useRequestTelemetry } from './telemetry
 
 const APS_BASE_URL = 'https://developer.api.autodesk.com'
 
-async function refreshAccessToken(event: H3Event): Promise<string> {
-  const refreshToken = getCookie(event, 'aps_refresh_token')
-  if (!refreshToken) {
-    throw createError({ statusCode: 401, statusMessage: 'Not authenticated' })
-  }
+interface ApsTokens {
+  access_token: string
+  refresh_token?: string
+  expires_in?: number
+}
 
+/** Tokens this request already refreshed to; newer than its cookies. */
+interface RequestTokens {
+  access?: string
+  refresh?: string
+}
+
+function requestTokens(event: H3Event): RequestTokens {
+  event.context.apsTokens ??= {}
+  return event.context.apsTokens as RequestTokens
+}
+
+function currentAccessToken(event: H3Event): string | undefined {
+  return requestTokens(event).access ?? getCookie(event, 'aps_access_token')
+}
+
+/**
+ * Autodesk refresh tokens are single-use. Requests that arrive together once
+ * the access cookie has expired (/api/auth/me and /api/aps/hubs on load) share
+ * one refresh per refresh token, and a finished refresh is reused for a minute
+ * for requests that still carry the old cookie. Per server instance only:
+ * requests on other instances can still race, which the client absorbs by
+ * checking the session once before logging out (app/utils/api.ts).
+ */
+const refreshes = new Map<string, Promise<ApsTokens>>()
+const REFRESH_REUSE_MS = 60_000
+
+async function requestRefresh(event: H3Event, refreshToken: string): Promise<ApsTokens> {
   const config = useRuntimeConfig(event)
   const clientId = config.apsClientId
   const clientSecret = config.apsClientSecret
@@ -25,30 +52,68 @@ async function refreshAccessToken(event: H3Event): Promise<string> {
   tokenData.append('refresh_token', refreshToken)
 
   const started = Date.now()
-  const tokenResponse = await fetch(`${APS_BASE_URL}/authentication/v2/token`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'Authorization': `Basic ${credentials}`
-    },
-    body: tokenData.toString()
-  })
+  const log = useRequestTelemetry(event)
+  let tokenResponse: Response
+  try {
+    tokenResponse = await fetch(`${APS_BASE_URL}/authentication/v2/token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Authorization': `Basic ${credentials}`
+      },
+      body: tokenData.toString()
+    })
+  } catch (err) {
+    log.warn('auth.refresh_failed', {
+      aps_path: '/authentication/v2/token',
+      outcome: 'transient',
+      network_error: true,
+      aps_error_message: err instanceof Error ? err.message : String(err),
+      duration_ms: Date.now() - started
+    })
+    throw markLogged(createError({ statusCode: 503, statusMessage: 'Could not reach Autodesk to renew the session' }))
+  }
 
   if (!tokenResponse.ok) {
     const body = await tokenResponse.text().catch(() => '')
-    useRequestTelemetry(event).warn('auth.refresh_failed', {
+    // 400/401 (invalid_grant and friends): Autodesk rejected the refresh
+    // token. Anything else (429, 5xx) is transient and keeps the session.
+    const rejected = tokenResponse.status === 400 || tokenResponse.status === 401
+    log.warn('auth.refresh_failed', {
       aps_path: '/authentication/v2/token',
       aps_status: tokenResponse.status,
+      outcome: rejected ? 'rejected' : 'transient',
       ...parseApsError(body),
       duration_ms: Date.now() - started
     })
-    // Refresh token is invalid — clear cookies and force re-login
-    setCookie(event, 'aps_access_token', '', { maxAge: 0 })
-    setCookie(event, 'aps_refresh_token', '', { maxAge: 0 })
-    throw markLogged(createError({ statusCode: 401, statusMessage: 'Session expired, please log in again' }))
+    // Cookies are left alone: another request may already have refreshed
+    // them, and clearing them here would undo that. Logout clears them.
+    throw markLogged(rejected
+      ? createError({ statusCode: 401, statusMessage: 'Session expired, please log in again' })
+      : createError({ statusCode: 503, statusMessage: 'Could not renew the Autodesk session, please try again' }))
   }
 
-  const tokens = await tokenResponse.json()
+  return await tokenResponse.json() as ApsTokens
+}
+
+async function refreshAccessToken(event: H3Event): Promise<string> {
+  const refreshToken = requestTokens(event).refresh ?? getCookie(event, 'aps_refresh_token')
+  if (!refreshToken) {
+    throw createError({ statusCode: 401, statusMessage: 'Not authenticated' })
+  }
+
+  let pending = refreshes.get(refreshToken)
+  if (pending) {
+    useRequestTelemetry(event).info('auth.refresh_deduped')
+  } else {
+    pending = requestRefresh(event, refreshToken)
+    refreshes.set(refreshToken, pending)
+    pending.then(
+      () => setTimeout(() => refreshes.delete(refreshToken), REFRESH_REUSE_MS).unref?.(),
+      () => refreshes.delete(refreshToken)
+    )
+  }
+  const tokens = await pending
   const expiresIn = tokens.expires_in || 3600
 
   setCookie(event, 'aps_access_token', tokens.access_token, {
@@ -67,15 +132,29 @@ async function refreshAccessToken(event: H3Event): Promise<string> {
     })
   }
 
+  const current = requestTokens(event)
+  current.access = tokens.access_token
+  current.refresh = tokens.refresh_token ?? refreshToken
   return tokens.access_token
 }
 
 export async function getApsAccessToken(event: H3Event): Promise<string> {
-  const token = getCookie(event, 'aps_access_token')
+  const token = currentAccessToken(event)
   if (token) {
     return token
   }
   // Access token expired — try refreshing
+  return await refreshAccessToken(event)
+}
+
+/**
+ * A new access token after APS rejected `rejected`. When another call in
+ * this request already replaced it, that token is used without refreshing
+ * again.
+ */
+async function renewAccessToken(event: H3Event, rejected: string): Promise<string> {
+  const current = currentAccessToken(event)
+  if (current && current !== rejected) return current
   return await refreshAccessToken(event)
 }
 
@@ -130,7 +209,8 @@ export interface ApsErrorDetail {
  * answer in several shapes: JSON:API `errors[]` (Data Management),
  * `developerMessage`/`errorCode` (legacy), `code`/`message`, OAuth
  * `error`/`error_description`, and Model Derivative `diagnostic`.
- * Server-side logging only; the client still gets sanitizeApsError.
+ * Server-side logging only; the client gets sanitizeApsError (plus the
+ * error code when apsFetch turns an APS 401 into a 403).
  */
 export function parseApsError(body: unknown): ApsErrorDetail {
   let data = body
@@ -175,38 +255,64 @@ function apsPathOf(url: string): string {
 }
 
 /**
- * GET an APS endpoint with the user's token. Every failure is logged with the
- * APS path, HTTP status, APS error code/message, region and duration; pass the
- * route's telemetry (useRequestTelemetry) so the line also carries the route,
- * user and hub/project ids. Callers see only the sanitized status.
+ * Who an APS call runs as: the request (preferred; its token is read from
+ * the cookies and renewed when APS rejects it) or a bare access token.
  */
-export async function apsFetch<T>(token: string, path: string, region?: ApsRegion, log?: Telemetry): Promise<T> {
+export type ApsAuth = H3Event | string
+
+/**
+ * GET an APS endpoint as the user. Every failure is logged with the APS path,
+ * HTTP status, APS error code/message, region and duration; pass the route's
+ * telemetry (useRequestTelemetry) so the line also carries the route, user
+ * and hub/project ids. Callers see only the sanitized status.
+ *
+ * An APS 401 refreshes the token and retries once (when `auth` is the
+ * request). If APS still answers 401 the caller gets a 403: the sPrint
+ * session is fine, APS refused this call, so the UI shows the error in place
+ * instead of logging the user out.
+ */
+export async function apsFetch<T>(auth: ApsAuth, path: string, region?: ApsRegion, log?: Telemetry): Promise<T> {
   const url = buildApsUrl(path)
-  const started = Date.now()
-  try {
-    const result = await $fetch(url, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...regionHeader(region)
+  const event = typeof auth === 'string' ? undefined : auth
+  let token = event ? await getApsAccessToken(event) : auth as string
+  let retried = false
+  for (;;) {
+    const started = Date.now()
+    try {
+      const result = await $fetch(url, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...regionHeader(region)
+        }
+      }) as T
+      log?.debug('aps.request', { aps_path: apsPathOf(url), region, duration_ms: Date.now() - started, retried: retried || undefined })
+      return result
+    } catch (err: unknown) {
+      const fetchErr = err as { status?: number, data?: unknown, message?: string }
+      const detail = parseApsError(fetchErr.data ?? fetchErr.message)
+      if (fetchErr.status === 401 && event && !retried) {
+        retried = true
+        log?.info('aps.request_retried', { aps_path: apsPathOf(url), aps_status: 401, ...detail, region })
+        token = await renewAccessToken(event, token)
+        continue
       }
-    }) as T
-    log?.debug('aps.request', { aps_path: apsPathOf(url), region, duration_ms: Date.now() - started })
-    return result
-  } catch (err: unknown) {
-    const fetchErr = err as { status?: number, data?: unknown, message?: string }
-    const status = fetchErr.status || 502
-    logApsFailure(log, {
-      aps_path: apsPathOf(url),
-      aps_status: fetchErr.status,
-      ...parseApsError(fetchErr.data ?? fetchErr.message),
-      region,
-      duration_ms: Date.now() - started,
-      network_error: fetchErr.status ? undefined : true
-    })
-    throw markLogged(createError({
-      statusCode: status,
-      statusMessage: sanitizeApsError(status, fetchErr.data)
-    }))
+      logApsFailure(log, {
+        aps_path: apsPathOf(url),
+        aps_status: fetchErr.status,
+        ...detail,
+        region,
+        retried: retried || undefined,
+        duration_ms: Date.now() - started,
+        network_error: fetchErr.status ? undefined : true
+      })
+      const status = fetchErr.status || 502
+      const refused = status === 401
+      throw markLogged(createError({
+        statusCode: refused ? 403 : status,
+        statusMessage: sanitizeApsError(status, fetchErr.data),
+        data: refused ? { aps_status: 401, aps_error_code: detail.aps_error_code } : undefined
+      }))
+    }
   }
 }
 
@@ -217,8 +323,9 @@ export async function apsFetch<T>(token: string, path: string, region?: ApsRegio
  * else (401, 429, 5xx, network) is logged as a failure, still without
  * throwing.
  */
-export async function apsTryFetch<T>(token: string, path: string, log?: Telemetry): Promise<T | undefined> {
+export async function apsTryFetch<T>(auth: ApsAuth, path: string, log?: Telemetry): Promise<T | undefined> {
   const url = buildApsUrl(path)
+  const token = typeof auth === 'string' ? auth : await getApsAccessToken(auth)
   const started = Date.now()
   try {
     return await $fetch(url, { headers: { Authorization: `Bearer ${token}` } }) as T

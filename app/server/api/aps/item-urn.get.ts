@@ -26,10 +26,9 @@ export default eventHandler(async (event) => {
   const itemId = validateApsId(query.itemId as string)
 
   const log = useRequestTelemetry(event, { project_id: projectId, item_id: itemId, region: query.region })
-  const token = await getApsAccessToken(event)
 
   const response = await apsFetch<ApsTipResponse>(
-    token,
+    event,
     `/data/v1/projects/${projectId}/items/${itemId}/tip`,
     undefined,
     log

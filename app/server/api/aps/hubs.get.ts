@@ -9,9 +9,8 @@ interface ApsHubsRawResponse {
 
 export default eventHandler(async (event) => {
   const log = useRequestTelemetry(event)
-  const token = await getApsAccessToken(event)
 
-  const response = await apsFetch<ApsHubsRawResponse>(token, '/project/v1/hubs', undefined, log)
+  const response = await apsFetch<ApsHubsRawResponse>(event, '/project/v1/hubs', undefined, log)
 
   const hubs = normalizeHubs(response.data)
   const warnings = normalizeWarnings(response.meta?.warnings)

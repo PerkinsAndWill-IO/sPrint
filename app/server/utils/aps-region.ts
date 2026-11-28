@@ -1,6 +1,6 @@
 import type { Telemetry } from '#shared/telemetry/telemetry'
 import { normalizeApsRegion, type ApsRegion } from '#shared/aps/region'
-import { apsFetch, apsTryFetch } from './aps'
+import { apsFetch, apsTryFetch, type ApsAuth } from './aps'
 import { normalizeHubs } from './aps-normalize'
 
 export interface ResolvedRegion {
@@ -23,9 +23,9 @@ interface ApsHubResponse {
  * every hub entity:
  * https://aps.autodesk.com/en/docs/data/v2/reference/http/hubs-hub_id-GET
  */
-export async function resolveHubRegion(token: string, hubId: string, log?: Telemetry): Promise<ResolvedRegion> {
+export async function resolveHubRegion(auth: ApsAuth, hubId: string, log?: Telemetry): Promise<ResolvedRegion> {
   const started = Date.now()
-  const hub = await apsFetch<ApsHubResponse>(token, `/project/v1/hubs/${hubId}`, undefined, log)
+  const hub = await apsFetch<ApsHubResponse>(auth, `/project/v1/hubs/${hubId}`, undefined, log)
   const raw = hub.data.attributes.region
   const region = normalizeApsRegion(raw)
   const result: ResolvedRegion = { region, hubId, source: region ? 'hub' : 'none' }
@@ -40,17 +40,17 @@ export async function resolveHubRegion(token: string, hubId: string, log?: Telem
  * fails, or the project's hub is not visible to sPrint), the link's host
  * (`hint`) is used instead.
  */
-export async function resolveProjectRegion(token: string, projectId: string, hint: ApsRegion | undefined, log?: Telemetry): Promise<ResolvedRegion> {
+export async function resolveProjectRegion(auth: ApsAuth, projectId: string, hint: ApsRegion | undefined, log?: Telemetry): Promise<ResolvedRegion> {
   const started = Date.now()
   let hubsChecked = 0
   let ownerHubId: string | undefined
   let ownerRegionRaw: string | undefined
   try {
-    const list = await apsFetch<{ data: Array<{ id: string, attributes: { name: string, region: string } }> }>(token, '/project/v1/hubs', undefined, log)
+    const list = await apsFetch<{ data: Array<{ id: string, attributes: { name: string, region: string } }> }>(auth, '/project/v1/hubs', undefined, log)
     const hubs = normalizeHubs(list.data).filter(h => h.id.startsWith('b.')).slice(0, MAX_HUBS_PROBED)
     hubsChecked = hubs.length
     const probes = await Promise.all(hubs.map(async (hub) => {
-      const project = await apsTryFetch<unknown>(token, `/project/v1/hubs/${hub.id}/projects/${projectId}`, log)
+      const project = await apsTryFetch<unknown>(auth, `/project/v1/hubs/${hub.id}/projects/${projectId}`, log)
       return project ? hub : undefined
     }))
     const owner = probes.find(h => h !== undefined)
