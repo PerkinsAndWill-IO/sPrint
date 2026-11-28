@@ -160,6 +160,18 @@ describe('apsFetch on an APS 401', () => {
     expect(fetchMock).toHaveBeenCalledOnce()
   })
 
+  it('does not refresh once the response headers are sent (a stream)', async () => {
+    const $fetch = vi.fn().mockRejectedValue(apsError(401))
+    vi.stubGlobal('$fetch', $fetch)
+    const { event, h3 } = fakeEvent({ aps_access_token: 'stale', aps_refresh_token: nextToken('refresh') })
+    Object.assign(event, { node: { res: { headersSent: true } } })
+
+    await expect(apsFetch(h3, '/data/v1/projects/p/folders/f/search')).rejects.toMatchObject({ statusCode: 403 })
+    expect($fetch).toHaveBeenCalledOnce()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(event.set).toEqual({})
+  })
+
   it('answers 403 without a retry when given a bare token', async () => {
     const $fetch = vi.fn().mockRejectedValue(apsError(401))
     vi.stubGlobal('$fetch', $fetch)

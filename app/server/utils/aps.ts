@@ -290,7 +290,9 @@ export async function apsFetch<T>(auth: ApsAuth, path: string, region?: ApsRegio
     } catch (err: unknown) {
       const fetchErr = err as { status?: number, data?: unknown, message?: string }
       const detail = parseApsError(fetchErr.data ?? fetchErr.message)
-      if (fetchErr.status === 401 && event && !retried) {
+      // A refresh after the headers went out (a stream) would rotate the
+      // refresh token without delivering the new cookies, so it is skipped
+      if (fetchErr.status === 401 && event && !event.node?.res?.headersSent && !retried) {
         retried = true
         log?.info('aps.request_retried', { aps_path: apsPathOf(url), aps_status: 401, ...detail, region })
         token = await renewAccessToken(event, token)
