@@ -1,0 +1,22 @@
+{
+  "project": "sprint",
+  "components": {
+    "web": {
+      "kind": "web",
+      "dir": ".",
+      "path": "/",
+      "port": 8080,
+      "build": "pnpm run build",
+      "start": "node .output/server/index.mjs",
+      "size": "large",
+      "instanceType": "m6a.xlarge"
+    }
+  },
+  "secrets": {
+    "NUXT_APS_CLIENT_ID": "env",
+    "NUXT_APS_CLIENT_SECRET": "env",
+    "NUXT_PUBLIC_APS_CLIENT_ID": "env",
+    "NUXT_APS_REDIRECT_URI": "env",
+    "NUXT_PUBLIC_APP_ENV": "env"
+  }
+}
