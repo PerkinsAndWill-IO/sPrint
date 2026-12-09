@@ -13,16 +13,15 @@ export default eventHandler(async (event) => {
   const projectId = validateApsId(query.projectId as string)
 
   const log = useRequestTelemetry(event, { project_id: projectId, folder_id: folderId, external: true })
-  const token = await getApsAccessToken(event)
 
   // Runs alongside the folder calls; never fails the request
-  const regionPromise = resolveProjectRegion(token, projectId, normalizeApsRegion(query.regionHint), log)
+  const regionPromise = resolveProjectRegion(event, projectId, normalizeApsRegion(query.regionHint), log)
 
   // Get folder info if folderId is provided
   let folderName = 'External Project'
   if (folderId) {
     const folderResponse = await apsFetch<{ data: { attributes: { displayName?: string, name?: string } } }>(
-      token,
+      event,
       `/data/v1/projects/${projectId}/folders/${folderId}`,
       undefined,
       log
@@ -32,7 +31,7 @@ export default eventHandler(async (event) => {
 
   // Get folder contents
   const contentsResponse = await apsFetch<{ data: Array<{ id: string, type: string, attributes: { displayName?: string, name?: string } }> }>(
-    token,
+    event,
     `/data/v1/projects/${projectId}/folders/${folderId}/contents`,
     undefined,
     log

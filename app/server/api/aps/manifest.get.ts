@@ -14,12 +14,10 @@ export default eventHandler(async (event) => {
   const region = validateRegion(query.region, log)
   log = useRequestTelemetry(event, { region })
 
-  const token = await getApsAccessToken(event)
-
   let manifest: ApsManifest
   try {
     manifest = await apsFetch<ApsManifest>(
-      token,
+      event,
       modelDerivativePath(`/modelderivative/v2/designdata/${urn}/manifest`, region),
       region,
       log
