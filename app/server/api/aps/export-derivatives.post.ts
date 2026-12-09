@@ -33,6 +33,17 @@ export default eventHandler(async (event) => {
   // (model or project name), falls back to a generic name
   const baseName = resolveDownloadBaseName(body.filename)
 
+  // Sent at once: if the process dies mid-export (out of memory), this is
+  // the last trace of the request, an `export.started` with no `export.prepared`
+  log.info('export.started', {
+    file_group_count: fileGroups.length,
+    derivative_count: fileGroups.reduce((sum, g) => sum + g.derivatives.length, 0),
+    merge_scope: options.mergeScope,
+    zip: options.zip,
+    ...memoryUsageMb()
+  })
+  void log.flush()
+
   // Download all derivatives from all file groups in parallel
   const allDownloads = await Promise.all(
     fileGroups.map(group => downloadAllDerivatives(
@@ -124,7 +135,8 @@ export default eventHandler(async (event) => {
     merge_scope: options.mergeScope,
     zip: options.zip,
     download_ms: downloadMs,
-    duration_ms: Date.now() - started
+    duration_ms: Date.now() - started,
+    ...memoryUsageMb()
   })
 
   // --- Package phase ---

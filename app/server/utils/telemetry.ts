@@ -73,6 +73,23 @@ export function useRequestTelemetry(event: H3Event, context?: TelemetryProps): T
   return base
 }
 
+const MB = 1024 * 1024
+
+/**
+ * Process memory in MB, for log lines around heavy work. An out-of-memory kill
+ * leaves no log of its own, so the last line before it has to carry the numbers.
+ */
+export function memoryUsageMb(): TelemetryProps {
+  const m = process.memoryUsage()
+  const limit = process.constrainedMemory?.()
+  return {
+    rss_mb: Math.round(m.rss / MB),
+    heap_used_mb: Math.round(m.heapUsed / MB),
+    array_buffers_mb: Math.round(m.arrayBuffers / MB),
+    memory_limit_mb: limit ? Math.round(limit / MB) : undefined
+  }
+}
+
 const LOGGED = Symbol.for('sprint.telemetry.logged')
 
 /** Marks an error as already logged so the Nitro error hook skips it. */
