@@ -7,6 +7,12 @@ import { getQuery } from 'h3'
  * Validation errors (zod) surface here, with the failing parameter.
  */
 export default defineNitroPlugin((nitroApp) => {
+  // One line per process start: a restart after a crash or an out-of-memory
+  // kill shows up as a new `server.started` with no shutdown before it
+  const telemetry = getServerTelemetry()
+  telemetry.info('server.started', { node_version: process.version, ...memoryUsageMb() })
+  void telemetry.flush()
+
   nitroApp.hooks.hook('request', (event) => {
     event.context.requestStartedAt = Date.now()
   })
